@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 import requests as http_requests
 import urllib3
@@ -42,6 +43,9 @@ CORPIX_MODEL = os.getenv("CORPIX_MODEL", "sol-sd")
 # OUTPUT_FILE yolu
 OUTPUT_FILE = os.getenv("OUTPUT_FILE", str(PROJECT_ROOT / "deneme.txt"))
 
+# Resim ekleri icin gecici klasor
+MAIL_EKLERI_DIR = Path(__file__).resolve().parent / "mail_ekleri"
+
 
 def get_corpix_headers():
     if not CORPIX_API_KEY:
@@ -55,10 +59,13 @@ def get_corpix_headers():
 # =============================================================================
 # CORPIX AI - MAIL ANALIZ
 # =============================================================================
-def analyze_mail_with_corpix(subject, body_text):
-    """Tek bir maili Corpix AI ile analiz eder. Orijinal scriptteki gibi JSON doner."""
+def analyze_mail_with_corpix(subject, body_text, thread_mails=None):
+    """
+    Bir mail zincirini (thread) Corpix AI ile analiz eder.
+    thread_mails listesi varsa tum thread mailleri LLM'e gonderilir.
+    """
     system_instruction = """
-    Sen uzman bir teknik destek asistanisin. Gelen e-postayi analiz et.
+    Sen uzman bir teknik destek asistanisin. Gelen e-posta zincirini analiz et.
     Yanitini SADECE asagidaki JSON formatinda ver:
     {
       "Subject": "Mailin Konusu",
@@ -67,7 +74,30 @@ def analyze_mail_with_corpix(subject, body_text):
     }
     """
 
-    user_content = [{"type": "text", "text": f"KONU: {subject}\n\nICERIK:\n{body_text}"}]
+    # Tum thread maillerini birlestirerek LLM'e gonder
+    if thread_mails and len(thread_mails) > 1:
+        thread_text = f"KONU: {subject}\n\nMAIL ZINCIRI ({len(thread_mails)} mail, en yeniden en eskiye):\n\n"
+        for idx, tm in enumerate(thread_mails, 1):
+            thread_text += f"--- MAIL {idx} ({tm.get('date', '')}) ---\n"
+            thread_text += f"Gonderen: {tm.get('sender_name', '')} <{tm.get('sender_email', '')}>\n"
+            thread_text += f"Konu: {tm.get('subject', '')}\n"
+            thread_text += f"Icerik:\n{tm.get('body_preview', '')}\n\n"
+        user_text = thread_text
+    else:
+        user_text = f"KONU: {subject}\n\nICERIK:\n{body_text}"
+
+    user_content = [{"type": "text", "text": user_text}]
+
+    # Thread icindeki tum resim eklerini ekle
+    if thread_mails:
+        for tm in thread_mails:
+            for img in tm.get("image_attachments", []):
+                user_content.append({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:{img['mime']};base64,{img['data']}"
+                    }
+                })
 
     payload = {
         "model": CORPIX_MODEL,
@@ -99,19 +129,60 @@ def analyze_mail_with_corpix(subject, body_text):
         return {"Subject": subject, "Image_Analysis": "Gorsel Yok", "Subject_Ozet": f"Baglanti Hatasi: {str(e)}"}
 
 
+def _strip_image_data(thread_mails):
+    """
+    thread_mails listesinden base64 resim datasini kaldirir
+    (frontend'e gereksiz buyuk veri gitmemesi icin).
+    Resim varsa image_attachments listesinde sadece name ve mime kalir.
+    """
+    stripped = []
+    for tm in thread_mails:
+        tm_copy = dict(tm)
+        tm_copy["image_attachments"] = [
+            {"name": img["name"], "mime": img["mime"]}
+            for img in tm.get("image_attachments", [])
+        ]
+        stripped.append(tm_copy)
+    return stripped
+
+
 def process_mails_with_corpix(mails):
-    """Tum tekil mailleri Corpix AI ile analiz edip sonuclari dondurur."""
+    """Tum tekil mail zincirlerini Corpix AI ile analiz edip sonuclari dondurur."""
+    # mail_ekleri klasorunu hazirla
+    MAIL_EKLERI_DIR.mkdir(parents=True, exist_ok=True)
+
     analyzed = []
     for mail in mails:
-        print(f">>> Corpix analiz: {mail['subject']}")
-        ai_result = analyze_mail_with_corpix(mail["subject"], mail.get("body_preview", ""))
+        thread_mails = mail.get("thread_mails") or [mail]
+        thread_count = mail.get("thread_count", 1)
+        print(f">>> Corpix analiz: {mail['subject']} ({thread_count} mail)")
+
+        ai_result = analyze_mail_with_corpix(
+            mail["subject"],
+            mail.get("body_preview", ""),
+            thread_mails=thread_mails
+        )
 
         mail["ai_analysis"] = {
             "subject": ai_result.get("Subject", mail["subject"]),
             "image_analysis": ai_result.get("Image_Analysis", "Gorsel Yok"),
             "ozet_aksiyon": ai_result.get("Subject_Ozet", "Analiz yapilamadi"),
         }
+
+        # Base64 resim datasini sil (frontend'e gonderilmeyecek)
+        mail["thread_mails"] = _strip_image_data(thread_mails)
+        mail["image_attachments"] = [
+            {"name": img["name"], "mime": img["mime"]}
+            for img in mail.get("image_attachments", [])
+        ]
+
         analyzed.append(mail)
+
+    # mail_ekleri klasorunu temizle
+    try:
+        shutil.rmtree(MAIL_EKLERI_DIR)
+    except Exception:
+        pass
 
     return analyzed
 
@@ -123,19 +194,29 @@ def write_analysis_to_file(result, analyzed_mails):
     lines = []
     lines.append(f"Mail Analiz Raporu - {timestamp}")
     lines.append("=" * 50)
-    lines.append(f"Toplam {len(analyzed_mails)} adet tekil mail analiz edildi.")
+    lines.append(f"Toplam {len(analyzed_mails)} adet tekil mail zinciri analiz edildi.")
     lines.append(f"Klasor: {result.get('folder', 'Bilinmiyor')}")
-    lines.append(f"Toplam Cekilen: {result.get('total', 0)} | Tekil: {result.get('unique_total', 0)} | Duplike Cikarilan: {result.get('duplicate_removed', 0)}")
+    lines.append(f"Toplam Cekilen: {result.get('total', 0)} | Tekil: {result.get('unique_total', 0)} | Zincir Cekilen: {result.get('duplicate_removed', 0)}")
     lines.append("")
 
     for mail in analyzed_mails:
         ai = mail.get("ai_analysis", {})
-        lines.append(f"MAIL ANALIZI")
+        thread_count = mail.get("thread_count", 1)
+        lines.append(f"MAIL ANALIZI ({thread_count} mail zinciri)")
         lines.append(f"Tarih: {mail.get('date', '')}")
         lines.append("-" * 20)
         lines.append(f"Konu: {ai.get('subject', mail.get('subject', ''))}")
         lines.append(f"Gonderen: {mail.get('sender_name', '')} <{mail.get('sender_email', '')}>")
         lines.append("")
+
+        # Thread ozeti
+        thread_mails = mail.get("thread_mails", [])
+        if len(thread_mails) > 1:
+            lines.append(f"Mail Zinciri ({len(thread_mails)} mail):")
+            for idx, tm in enumerate(thread_mails, 1):
+                lines.append(f"  [{idx}] {tm.get('date', '')} - {tm.get('sender_name', '')}: {tm.get('subject', '')}")
+            lines.append("")
+
         lines.append(f"Gorsel Analiz:")
         lines.append(ai.get("image_analysis", "Gorsel Yok"))
         lines.append("")
@@ -146,7 +227,7 @@ def write_analysis_to_file(result, analyzed_mails):
 
     lines.append("=" * 50)
     lines.append(f"Mail isleme tamamlandi!")
-    lines.append(f"Toplam: {result.get('total', 0)} | Tekil Analiz: {len(analyzed_mails)} | Duplike Cikarilan: {result.get('duplicate_removed', 0)}")
+    lines.append(f"Toplam: {result.get('total', 0)} | Tekil Analiz: {len(analyzed_mails)} | Zincir Cekilen: {result.get('duplicate_removed', 0)}")
 
     try:
         Path(OUTPUT_FILE).parent.mkdir(parents=True, exist_ok=True)
@@ -175,7 +256,7 @@ def mail_connect():
     if not user or not email or not password:
         return jsonify({"success": False, "error": "Kullanici adi, e-posta ve sifre zorunludur."}), 400
 
-    # 1. Mailleri cek (deduplike edilmis)
+    # 1. Mailleri cek (thread olarak gruplandirmis)
     result = connect_and_fetch(
         user, email, password,
         folder_name=folder, days=days, server=server,
@@ -185,7 +266,7 @@ def mail_connect():
     if not result.get("success"):
         return jsonify(result), 400
 
-    # 2. Her tekil maili Corpix AI ile analiz et
+    # 2. Her mail zincirini Corpix AI ile analiz et
     if result.get("mails"):
         analyzed_mails = process_mails_with_corpix(result["mails"])
         result["mails"] = analyzed_mails

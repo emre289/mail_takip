@@ -318,7 +318,7 @@ export default function MailView() {
                             <Filter size={18} style={{ color: '#8B5CF6' }} />
                             <div>
                                 <div style={{ fontSize: '13px', fontWeight: '600', color: '#C4B5FD' }}>{kpiData.duplicateRemoved} duplike mail cikarildi</div>
-                                <div style={{ fontSize: '11px', color: '#7C7C8A', marginTop: '2px' }}>Ayni konudan birden fazla mail bulundu. Sadece en son tarihli olanlar gosteriliyor.</div>
+                                <div style={{ fontSize: '11px', color: '#7C7C8A', marginTop: '2px' }}>Ayni konudan birden fazla mail bulundu. Tam zincir Corpix'e gonderildi ve analiz detayinda gosteriliyor.</div>
                             </div>
                         </div>
                     )}
@@ -379,7 +379,7 @@ export default function MailView() {
                     <span style={{ fontSize: '11px', fontWeight: '600', color: '#71717a', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                         {filteredMails.length} analiz gosteriliyor
                     </span>
-                    <span style={{ fontSize: '10px', color: '#52525b' }}>Corpix AI Analiz | Tekil Konu | En Son Tarihli</span>
+                    <span style={{ fontSize: '10px', color: '#52525b' }}>Corpix AI Analiz | Tekil Konu | Tam Zincir</span>
                 </div>
 
                 {filteredMails.length === 0 ? (
@@ -423,6 +423,11 @@ export default function MailView() {
                                                 {mail.subject}
                                             </span>
                                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, marginLeft: '12px' }}>
+                                                {mail.thread_count > 1 && (
+                                                    <span style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '10px', color: '#A5B4FC', background: 'rgba(99,102,241,0.15)', padding: '2px 6px', borderRadius: '3px', whiteSpace: 'nowrap' }}>
+                                                        {mail.thread_count} mail
+                                                    </span>
+                                                )}
                                                 {mail.attachment_count > 0 && (
                                                     <span style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '10px', color: '#94A3B8' }}>
                                                         <Paperclip size={11} /> {mail.attachment_count}
@@ -468,13 +473,42 @@ export default function MailView() {
                                             <p style={{ fontSize: '12px', color: '#E2E8F0', margin: 0, lineHeight: '1.6' }}>{ai.ozet_aksiyon || 'Analiz yapilamadi'}</p>
                                         </div>
 
-                                        {/* Body Preview */}
-                                        {mail.body_preview && (
+                                        {/* Mail Zinciri - tum thread mailleri */}
+                                        {mail.thread_mails && mail.thread_mails.length > 0 ? (
+                                            <div>
+                                                <div style={{ fontSize: '10px', fontWeight: '600', color: '#71717a', textTransform: 'uppercase', marginBottom: '8px' }}>
+                                                    Mail Zinciri ({mail.thread_mails.length} mail)
+                                                </div>
+                                                {mail.thread_mails.map((tm, ti) => (
+                                                    <div key={ti} style={{
+                                                        padding: '10px 12px',
+                                                        background: ti === 0 ? 'rgba(99,102,241,0.05)' : '#0a0a0f',
+                                                        border: `1px solid ${ti === 0 ? 'rgba(99,102,241,0.2)' : '#1e1e2a'}`,
+                                                        borderRadius: '4px',
+                                                        marginBottom: '6px'
+                                                    }}>
+                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '4px' }}>
+                                                            <span style={{ fontSize: '11px', color: ti === 0 ? '#A5B4FC' : '#94A3B8', fontWeight: '600' }}>
+                                                                {tm.sender_name || tm.sender_email}
+                                                                {ti === 0 && <span style={{ marginLeft: '6px', fontSize: '9px', color: '#6366F1', background: 'rgba(99,102,241,0.15)', padding: '1px 5px', borderRadius: '2px' }}>EN SON</span>}
+                                                            </span>
+                                                            <span style={{ fontSize: '10px', color: '#64748B', whiteSpace: 'nowrap', marginLeft: '8px' }}>{tm.date}</span>
+                                                        </div>
+                                                        <div style={{ fontSize: '10px', color: '#52525b', marginBottom: '5px', fontStyle: 'italic' }}>{tm.subject}</div>
+                                                        {tm.body_preview && (
+                                                            <p style={{ fontSize: '11px', color: '#71717a', margin: 0, lineHeight: '1.6', whiteSpace: 'pre-wrap' }}>
+                                                                {tm.body_preview}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        ) : mail.body_preview ? (
                                             <div style={{ padding: '12px', background: '#0a0a0f', borderRadius: '4px', border: '1px solid #1e1e2a' }}>
                                                 <div style={{ fontSize: '10px', fontWeight: '600', color: '#71717a', textTransform: 'uppercase', marginBottom: '6px' }}>Mail Icerigi</div>
                                                 <p style={{ fontSize: '11px', color: '#71717a', lineHeight: '1.6', margin: 0, whiteSpace: 'pre-wrap' }}>{mail.body_preview}</p>
                                             </div>
-                                        )}
+                                        ) : null}
                                     </div>
                                 )}
                             </div>

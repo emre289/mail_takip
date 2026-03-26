@@ -2,18 +2,29 @@ from exchangelib import (
     Credentials, Account, Configuration, DELEGATE,
     EWSTimeZone, EWSDateTime
 )
+from exchangelib.items import FileAttachment
 from exchangelib.protocol import BaseProtocol, NoVerifyHTTPAdapter
 from datetime import datetime, timedelta
 from collections import OrderedDict
+import base64
+import os
 
 # SSL dogrulamasini devre disi birak (kurumsal ortamlar icin)
 BaseProtocol.HTTP_ADAPTER_CLS = NoVerifyHTTPAdapter
+
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'}
+IMAGE_MIME_MAP = {
+    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
+    '.gif': 'image/gif', '.bmp': 'image/bmp', '.webp': 'image/webp',
+    '.tiff': 'image/tiff', '.tif': 'image/tiff'
+}
 
 
 def connect_and_fetch(user, email, password, folder_name=None, days=1, server=None, start_date=None, end_date=None):
     """
     Exchange/Outlook'a baglan ve belirtilen klasordeki mailleri cek.
-    Ayni konudan birden fazla mail varsa sadece en son tarihli olani dondurur.
+    Ayni konudan birden fazla mail varsa hepsini thread olarak gruplar,
+    en son tarihli mail ana kayit olur, diger mailleri thread_mails altinda tutar.
 
     Args:
         user: Outlook kullanici adi
@@ -143,6 +154,26 @@ def connect_and_fetch(user, email, password, folder_name=None, days=1, server=No
                 sender_name = item.sender.name or ""
                 sender_email_addr = item.sender.email_address or ""
 
+            # Resim eklerini indir
+            image_attachments = []
+            for attachment in attachments:
+                if isinstance(attachment, FileAttachment):
+                    att_name = getattr(attachment, 'name', '') or ''
+                    ext = os.path.splitext(att_name.lower())[1]
+                    if ext in IMAGE_EXTENSIONS:
+                        try:
+                            content = attachment.content
+                            if content:
+                                b64 = base64.b64encode(content).decode('utf-8')
+                                mime = IMAGE_MIME_MAP.get(ext, 'image/jpeg')
+                                image_attachments.append({
+                                    "name": att_name,
+                                    "mime": mime,
+                                    "data": b64
+                                })
+                        except Exception:
+                            pass  # Indirme basarisiz olursa atla
+
             mail_data = {
                 "subject": item.subject or "(Konu yok)",
                 "sender_name": sender_name,
@@ -153,24 +184,27 @@ def connect_and_fetch(user, email, password, folder_name=None, days=1, server=No
                 "attachment_count": att_count,
                 "body_preview": body_text.strip(),
                 "importance": str(getattr(item, 'importance', 'Normal')),
+                "image_attachments": image_attachments,
             }
             all_mails.append(mail_data)
 
-        # --- Ayni konudan sadece en son tarihli olani tut ---
+        # --- Ayni konudan gelen mailleri thread olarak grupla ---
+        # all_mails zaten DESC sirali (en yeni basta), bu yuzden her grup icinde
+        # ilk eleman en son gelen maildir.
         subject_map = OrderedDict()
         for mail in all_mails:
             subject_key = normalize_subject(mail["subject"])
             if subject_key not in subject_map:
-                subject_map[subject_key] = mail
-            else:
-                # Daha yeni tarihli olani tut (all_mails zaten desc sirali,
-                # ilk gelen en yeni)
-                existing_raw = subject_map[subject_key].get("datetime_raw", "")
-                current_raw = mail.get("datetime_raw", "")
-                if current_raw > existing_raw:
-                    subject_map[subject_key] = mail
+                subject_map[subject_key] = []
+            subject_map[subject_key].append(mail)
 
-        unique_mails = list(subject_map.values())
+        unique_mails = []
+        for subject_key, thread in subject_map.items():
+            # En son gelen mail ana kayit olur
+            latest = thread[0]
+            latest["thread_mails"] = thread       # tum thread mailleri (desc sirali)
+            latest["thread_count"] = len(thread)
+            unique_mails.append(latest)
 
         return {
             "success": True,
